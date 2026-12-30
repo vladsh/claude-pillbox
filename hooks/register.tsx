@@ -23,7 +23,7 @@ const ASK =
 const helpers = atom({ plugin: 'pillbox', key: 'helpers' } as const, [])
 const now = atom({ plugin: 'pillbox', key: 'now' } as const, 0)
 const skills = atom({ plugin: 'pillbox', key: 'skills' } as const, [])
-const open = atom({ plugin: 'pillbox', key: 'open' } as const, null)
+const isOpen = atom({ plugin: 'pillbox', key: 'isOpen' } as const, false)
 
 const clip = (text: string, length: number): string =>
   text.length > length ? `${text.slice(0, length - 1)}…` : text
@@ -85,8 +85,8 @@ async function refresh($: EngineInterface) {
     return rows
   })
   await update($, now, () => time)
-  // Nothing left to unfold, so the next helpers start folded.
-  if (left < 2) await update($, open, was => (was === 'helpers' ? null : was))
+  // Nothing left to unfold on either side, so the next helpers start folded.
+  if (left < 2 && (await read($, skills)).length < 2) await update($, isOpen, () => false)
 
   if (left === 0) {
     timer?.cancel()
@@ -243,7 +243,7 @@ export const register: Register = (on, options) => {
     const rows = await read($, helpers)
     const used = await read($, skills)
     const time = await read($, now)
-    const side = await read($, open)
+    const isUnfolded = await read($, isOpen)
 
     if (e.props.hasSurvey || (rows.length === 0 && used.length === 0)) return next(e)
 
@@ -267,10 +267,9 @@ export const register: Register = (on, options) => {
         )
         .flatMap(h => [[h, depth], ...under(h.id, depth + 1)])
     const ordered = under(undefined, 0)
-    const isSkillsOpen = side === 'skills' && used.length > 1
-    const isHelpersOpen = side === 'helpers' && rows.length > 1
-    const toggle = (which: 'skills' | 'helpers') => () =>
-      update($, open, was => (was === which ? null : which))
+    const isSkillsOpen = isUnfolded && used.length > 1
+    const isHelpersOpen = isUnfolded && rows.length > 1
+    const toggle = () => update($, isOpen, was => !was)
 
     // `Progress` puts its label on a line of its own, so the bar is two Boxes.
     const line = (row: Helper, depth: number, isAligned: boolean) => {
@@ -318,8 +317,8 @@ export const register: Register = (on, options) => {
                 key="skills"
                 plain
                 dimColor
-                label={isSkillsOpen ? 'Hide skills ▴' : `+${used.length - 1} ▾`}
-                onPress={toggle('skills')}
+                label={isSkillsOpen ? 'Hide ▴' : `+${used.length - 1} ▾`}
+                onPress={toggle}
               />
             )}
           </Box>
@@ -335,19 +334,30 @@ export const register: Register = (on, options) => {
                   key="helpers"
                   plain
                   dimColor
-                  label={isHelpersOpen ? 'Hide helpers ▴' : `+${rows.length - 1} ▾`}
-                  onPress={toggle('helpers')}
+                  label={isHelpersOpen ? 'Hide ▴' : `+${rows.length - 1} ▾`}
+                  onPress={toggle}
                 />
               )}
             </Box>
           )}
         </Box>
-        {isSkillsOpen && used.slice(1).map(name => <Text dimColor>{name}</Text>)}
-        {isHelpersOpen && (
-          <Box flexDirection="column" alignItems="flex-end">
-            {ordered.slice(0, MAX_ROWS).map(([row, depth]) => line(row, depth, true))}
-            {ordered.length > MAX_ROWS && (
-              <Text dimColor>and {ordered.length - MAX_ROWS} more</Text>
+        {(isSkillsOpen || isHelpersOpen) && (
+          <Box
+            columnGap={2}
+            flexWrap="wrap"
+            alignItems="flex-start"
+            justifyContent="space-between"
+          >
+            <Box flexDirection="column">
+              {isSkillsOpen && used.slice(1).map(name => <Text dimColor>{name}</Text>)}
+            </Box>
+            {isHelpersOpen && (
+              <Box flexDirection="column" alignItems="flex-end">
+                {ordered.slice(0, MAX_ROWS).map(([row, depth]) => line(row, depth, true))}
+                {ordered.length > MAX_ROWS && (
+                  <Text dimColor>and {ordered.length - MAX_ROWS} more</Text>
+                )}
+              </Box>
             )}
           </Box>
         )}

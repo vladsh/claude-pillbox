@@ -333,7 +333,7 @@ test('skills: newest first, each once, unfolded and folded by a press on every s
   }
 })
 
-test('folded, the helper with the most time left has the bar; one open side at a time', async ($, on) => {
+test('folded, the helper with the most time left has the bar; either toggle opens and closes both', async ($, on) => {
   const { agents } = engine(on)
   await useSkills($, on, 'tdd', 'run')
   await start($)
@@ -342,17 +342,32 @@ test('folded, the helper with the most time left has the bar; one open side at a
   await spawn($, 'Long [20-40m]')
   const ui = await mount($)
   expect(await shown(ui)).toEqual(['run', 'Long', '~40 min left'])
-  await ui.press({ key: 'skills' })
+  for (const [first, second] of [['skills', 'helpers'], ['helpers', 'skills']] as const) {
+    await ui.press({ key: first })
+    expect(await shown(ui)).toEqual([
+      'run', '3 helpers', 'tdd', 'Bare', 'just started', 'Short', '~10 min left', 'Long', '~40 min left',
+    ])
+    await ui.press({ key: second })
+    expect(await shown(ui)).toEqual(['run', 'Long', '~40 min left'])
+  }
+  // Down to one helper: the skills stay open.
   await ui.press({ key: 'helpers' })
-  expect(await shown(ui)).toEqual([
-    'run', '3 helpers', 'Bare', 'just started', 'Short', '~10 min left', 'Long', '~40 min left',
-  ])
-  // Down to one: folded, and still folded when others start.
   await end($, agents, 'a1')
   await end($, agents, 'a2')
-  expect(await shown(ui)).toEqual(['run', 'Long', '~40 min left'])
+  expect(await shown(ui)).toEqual(['run', 'Long', '~40 min left', 'tdd'])
+  await ui.unmount()
+})
+
+test('with nothing left to unfold, the next helpers start folded', async ($, on) => {
+  const { agents } = engine(on)
+  await start($)
+  await spawn($, 'Short [5-10m]')
+  await spawn($, 'Long [20-40m]')
+  const ui = await mount($)
+  await ui.press({ key: 'helpers' })
+  await end($, agents, 'a1')
   await spawn($, 'New [1-2m]')
-  expect(await shown(ui)).toEqual(['run', 'Long', '~40 min left'])
+  expect(await shown(ui)).toEqual(['Long', '~40 min left'])
   await ui.unmount()
 })
 

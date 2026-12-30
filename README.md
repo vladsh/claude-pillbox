@@ -8,7 +8,7 @@ dataviz +1 ▾              Card layout ▓▓▓░░░░░░░░░ ~8 
 
 Left: the latest skill used in this session. Right: the running helper (subagent) with the most time left, as a progress bar. The bar moves every 30 seconds without a model call.
 
-- With more than one skill or helper, `+2 ▾` unfolds the rest: all the skills, or a bar for each helper (the first six).
+- With more than one skill or helper, `+2 ▾` unfolds the rest: all the skills, or a bar for each helper (the first six). Either one opens and closes both lists.
 - "Used" is not "in use": the app says when a skill loads, not when it is done.
 - The bar fills towards the high end of the estimate and stops at 95% until the helper finishes. With no estimate there is no bar, only the time so far.
 - Claude is asked to end each helper's description with a guess, such as `[10-20m]`. The tag is removed from the row.

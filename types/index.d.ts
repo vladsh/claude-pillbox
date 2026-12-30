@@ -24,9 +24,6 @@ export type Finished = {
   minutes: number
 }
 
-/** Which side of the pill is unfolded. */
-export type Open = 'skills' | 'helpers' | null
-
 declare module 'claude-code' {
   interface PluginState {
     'pillbox': {
@@ -34,7 +31,8 @@ declare module 'claude-code' {
       now: number
       /** Used in this session, newest first, each once. */
       skills: string[]
-      open: Open
+      /** Both lists unfold and fold together. */
+      isOpen: boolean
     }
   }
 }
