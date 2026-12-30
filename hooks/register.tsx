@@ -9,6 +9,8 @@ const REFRESH_MS = 30_000
 const KEPT_RUNS = 200
 const MAX_ROWS = 6
 const BAR_WIDTH = 12
+// Flexoki cyan 500: a raw color is the same in light and dark, and this one reads on both.
+const BAR_COLOR = '#2F968D'
 // As wide as "longer than expected", so the bars line up.
 const TIME_WIDTH = 20
 const CHECK_IN_AFTER_MS = 30 * MINUTE
@@ -248,6 +250,8 @@ export const register: Register = (on, options) => {
     const { Box, Button, Text } = $.ui.resolve(e)
     const isTerminal = e.surface === 'terminal'
     const height = isTerminal ? 1 : 0.3
+    // The grounds the engine's own Progress uses; both follow light and dark.
+    const ground = isTerminal ? 'userMessageBackground' : 'promptBorder'
     const elapsed = (h: Helper) => Math.max(0, time - h.startedAt) / MINUTE
     // With no estimate it ranks last, behind one that is overdue.
     const left = (h: Helper) =>
@@ -283,12 +287,12 @@ export const register: Register = (on, options) => {
               width={BAR_WIDTH}
               height={height}
               flexShrink={0}
-              backgroundColor="promptBorder"
+              backgroundColor={ground}
             >
               <Box
                 width={`${percent}%`}
                 height={height}
-                backgroundColor={isOver ? 'warning' : 'claude'}
+                backgroundColor={isOver ? 'warning' : BAR_COLOR}
               />
             </Box>
           )}

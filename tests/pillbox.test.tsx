@@ -360,13 +360,14 @@ test('an overdue bar changes color', async ($, on) => {
   const { clock } = engine(on)
   await start($)
   await spawn($, 'Card layout [10-20m]')
-  const fills = async () => {
-    const ui = await mount($)
+  const fills = async (surface = 'desktop') => {
+    const ui = await mount($, surface)
     const boxes = await ui.findAll({ type: 'Box' })
     await ui.unmount()
     return boxes.map((b: any) => b.props.backgroundColor).filter(Boolean)
   }
-  expect(await fills()).toEqual(['promptBorder', 'claude'])
+  expect(await fills()).toEqual(['promptBorder', '#2F968D'])
+  expect(await fills('terminal')).toEqual(['userMessageBackground', '#2F968D'])
   await clock.advance(21 * MIN)
   expect(await fills()).toEqual(['promptBorder', 'warning'])
 })
