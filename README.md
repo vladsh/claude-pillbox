@@ -24,13 +24,13 @@ Left: the latest skill used in this session. Right: the running helper (subagent
 At the prompt of a terminal session (Claude Code 2.1.275 or later):
 
 ```
-/plugin install pillbox --marketplace vladsh/claude-pillbox
+/plugin install pillbox --marketplace vladsh/claude-plugins
 ```
 
 From a shell:
 
 ```
-claude plugin install pillbox --marketplace vladsh/claude-pillbox
+claude plugin install pillbox --marketplace vladsh/claude-plugins
 ```
 
-In the desktop app: click + next to the prompt box, then Plugins, Add marketplace with `vladsh/claude-pillbox`, then Add plugin.
+In the desktop app: click + next to the prompt box, then Plugins, Add marketplace with `vladsh/claude-plugins`, then Add plugin.
