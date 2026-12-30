@@ -1,11 +1,26 @@
 import { atom, read, update } from 'claude-code'
 import type { AgentInfo, EngineInterface, Register, Timer } from 'claude-code'
 
-import type { Finished, Helper } from '../types'
-import { expect, progress, readTag, toRange } from './estimate'
+import type { Finished, Helper, Plan } from '../types'
+import {
+  batchLine,
+  changePlan,
+  clip,
+  expect,
+  helperLine,
+  isLive,
+  isPlanDone,
+  planLine,
+  readTag,
+  toRange,
+} from './estimate'
+import type { Line, PlanCall } from './estimate'
 
 const MINUTE = 60_000
 const REFRESH_MS = 30_000
+// A helper of a minute or two would hardly move at the slow pace.
+const QUICK_REFRESH_MS = 5_000
+const QUICK_MINUTES = 5
 const KEPT_RUNS = 200
 const MAX_ROWS = 6
 const BAR_WIDTH = 12
@@ -16,6 +31,9 @@ const TIME_WIDTH = 20
 const CHECK_IN_AFTER_MS = 30 * MINUTE
 const CHECK_IN_EVERY_MS = 15 * MINUTE
 const LIVE = ['pending', 'running', 'waiting']
+const PLAN_TOOL = 'mcp__ccd_turn__update_plan'
+// The rest are notifications, other sessions and timers: not the person.
+const FROM_PERSON = ['composer', 'bridge', 'sdk', 'unclassified']
 
 const ASK =
   'When you start a subagent with the Agent tool, end its `description` with your rough guess of its running time in minutes, low to high, like `Card layout [10-20m]`.'
@@ -23,12 +41,12 @@ const ASK =
 const helpers = atom({ plugin: 'pillbox', key: 'helpers' } as const, [])
 const now = atom({ plugin: 'pillbox', key: 'now' } as const, 0)
 const skills = atom({ plugin: 'pillbox', key: 'skills' } as const, [])
+const fresh = atom({ plugin: 'pillbox', key: 'fresh' } as const, [])
+const plan = atom({ plugin: 'pillbox', key: 'plan' } as const, null)
 const isOpen = atom({ plugin: 'pillbox', key: 'isOpen' } as const, false)
 
-const clip = (text: string, length: number): string =>
-  text.length > length ? `${text.slice(0, length - 1)}…` : text
-
 let timer: Timer | undefined
+let pace = 0
 let isCheckInOn = false
 
 async function readHistory($: EngineInterface): Promise<Finished[]> {
@@ -48,21 +66,37 @@ async function remember($: EngineInterface, run: Finished) {
   }
 }
 
+const outcomeOf = (status?: string, reason?: string): Helper['outcome'] => {
+  if (status === 'failed' || reason === 'error' || reason === 'refusal') return 'failed'
+  if (status === 'killed' || reason === 'aborted') return 'stopped'
+
+  return status === 'completed' || reason === 'answer' ? 'done' : 'stopped'
+}
+
+/** Rows a new helper joins: those of a batch still running, else none. */
+const batch = (rows: Helper[]): Helper[] => (rows.some(isLive) ? rows : [])
+
 /** Brings the rows in line with the engine's own list of agents. */
-async function refresh($: EngineInterface) {
+async function refresh($: EngineInterface, ended?: { id: string; reason: string }) {
   const time = await $.clock.now()
   const agents = (await $.agent.list()).filter(a => a.kind === 'local_agent')
   const history = await readHistory($)
   const live = new Map<string, AgentInfo>(
     agents.filter(a => LIVE.includes(a.status)).map(a => [a.id, a]),
   )
-  let left = 0
 
   await update($, helpers, was => {
-    const known = was.filter(h => live.has(h.id))
+    const known = was.map((h): Helper => {
+      if (!isLive(h) || live.has(h.id)) return h
+
+      const status = agents.find(a => a.id === h.id)?.status
+      const reason = ended?.id === h.id ? ended.reason : undefined
+
+      return { ...h, outcome: outcomeOf(status, reason), endedAt: time }
+    })
     // Started before the mod loaded, or by something that raises no spawn.
     const found = [...live.values()]
-      .filter(a => !was.some(h => h.id === a.id))
+      .filter(a => !was.some(h => h.id === a.id && isLive(h)))
       .map((a): Helper => {
         const { name, guess } = readTag(a.description)
         const about = { type: a.type, ...(a.model && { model: a.model }) }
@@ -74,26 +108,37 @@ async function refresh($: EngineInterface) {
           ...about,
           ...(a.parentId && { parentId: a.parentId }),
           startedAt: a.startTime,
-          isResumed: false,
+          isResumed: was.some(h => h.id === a.id),
           ...(guess && { guess }),
           ...(expected && { expected }),
         }
       })
-    const rows = [...known, ...found]
-    left = rows.length
+    if (found.length === 0) return known
 
-    return rows
+    const joined = was.some(isLive) ? known : []
+
+    return [...joined.filter(h => !found.some(f => f.id === h.id)), ...found]
   })
   await update($, now, () => time)
   // Nothing left to unfold on either side, so the next helpers start folded.
-  if (left < 2 && (await read($, skills)).length < 2) await update($, isOpen, () => false)
+  if ((await read($, helpers)).length < 2 && (await read($, skills)).length < 2)
+    await update($, isOpen, () => false)
 
-  if (left === 0) {
-    timer?.cancel()
-    timer = undefined
-  } else {
-    timer ??= $.clock.every(REFRESH_MS, () => tick($))
-  }
+  // Read last: another refresh may have changed the rows since.
+  const running = (await read($, helpers)).filter(isLive)
+  const isQuick = running.some(
+    h =>
+      h.expected &&
+      h.expected.hi < QUICK_MINUTES &&
+      time - h.startedAt < QUICK_MINUTES * MINUTE,
+  )
+  const wanted = running.length === 0 ? 0 : isQuick ? QUICK_REFRESH_MS : REFRESH_MS
+
+  if (wanted === pace) return
+
+  timer?.cancel()
+  timer = wanted === 0 ? undefined : $.clock.every(wanted, () => tick($))
+  pace = wanted
 }
 
 async function tick($: EngineInterface) {
@@ -106,6 +151,7 @@ async function checkIn($: EngineInterface) {
   const time = await $.clock.now()
   const due = (await read($, helpers)).filter(
     h =>
+      isLive(h) &&
       time - h.startedAt >= CHECK_IN_AFTER_MS &&
       time - (h.checkedAt ?? 0) >= CHECK_IN_EVERY_MS,
   )
@@ -144,6 +190,7 @@ export const register: Register = (on, options) => {
 
   on('session.start', async ($, e, next) => {
     const result = await next(e)
+    await update($, plan, was => was && { ...was, isWorking: false })
     await refresh($)
 
     return result
@@ -173,7 +220,7 @@ export const register: Register = (on, options) => {
     // Read first, as a refresh during `next` may add a row of its own.
     const isPaused =
       isResumed &&
-      (await read($, helpers)).some(h => h.id === e.resume?.agentId)
+      (await read($, helpers)).some(h => h.id === e.resume?.agentId && isLive(h))
     const result = await next(isResumed ? e : { ...e, description: name })
 
     if (result.agentId === undefined) return result
@@ -197,7 +244,7 @@ export const register: Register = (on, options) => {
     await update($, helpers, was =>
       isPaused && was.some(h => h.id === id)
         ? was
-        : [...was.filter(h => h.id !== id), helper],
+        : [...batch(was.filter(h => h.id !== id)), helper],
     )
     await refresh($)
 
@@ -207,7 +254,22 @@ export const register: Register = (on, options) => {
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
 
-    if (e.agentId === undefined) return result
+    if (e.agentId === undefined) {
+      await update($, plan, was => {
+        if (!was) return was
+
+        // Claude leaves its last step open: the app checks it off here.
+        const isLast = !was.steps.some(s => s.status === 'pending')
+        const steps =
+          e.reason === 'answer' && isLast
+            ? was.steps.map(s => ({ ...s, status: 'completed' as const }))
+            : was.steps
+
+        return { steps, isWorking: false, isStopped: e.reason !== 'answer' }
+      })
+
+      return result
+    }
 
     const helper = (await read($, helpers)).find(h => h.id === e.agentId)
     const agents = await $.agent.list()
@@ -218,9 +280,9 @@ export const register: Register = (on, options) => {
     )
     // One that waits on its own background work ends a turn and is not done.
     const isDone = agent === undefined || agent.status === 'completed'
-    await refresh($)
+    await refresh($, { id: e.agentId, reason: e.reason })
 
-    if (helper && !helper.isResumed && isDone && !isCutShort && e.reason === 'answer') {
+    if (helper && isLive(helper) && !helper.isResumed && isDone && !isCutShort && e.reason === 'answer') {
       await remember($, {
         type: helper.type,
         ...(helper.model && { model: helper.model }),
@@ -232,9 +294,41 @@ export const register: Register = (on, options) => {
     return result
   })
 
+  // What is finished stays until the person writes again. A message into a
+  // running turn (`turnId`) goes on with the same work, so it clears nothing.
+  on('prompt.submit', async ($, e, next) => {
+    if (!e.turnId && !e.isMeta && FROM_PERSON.includes(e.origin.kind)) {
+      await update($, fresh, () => [])
+      await update($, plan, () => null)
+      await update($, helpers, batch)
+      await refresh($)
+    }
+
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  // A helper's hand-back starts a turn too, which goes on with the plan.
+  on('turn.start', async ($, e, next) => {
+    if (e.agentId === undefined)
+      await update($, plan, was => was && { ...was, isWorking: true, isStopped: false })
+
+    return next(e)
+  })
+
+  on('tool.call', { tool: PLAN_TOOL }, async ($, e, next) => {
+    const result = await next(e)
+
+    if (e.agentId === undefined && result.deny === undefined && !result.isError)
+      await update($, plan, was => changePlan(was, e as PlanCall))
+
+    return result
+  })
+
   // Fires for a typed /skill, the Skill tool, and a subagent's skills.
   on('skill.prompt', async ($, e, next) => {
-    await update($, skills, was => [e.skill, ...was.filter(n => n !== e.skill)])
+    const first = (was: string[]) => [e.skill, ...was.filter(n => n !== e.skill)]
+    await update($, skills, first)
+    await update($, fresh, first)
 
     return next(e)
   })
@@ -242,44 +336,55 @@ export const register: Register = (on, options) => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const rows = await read($, helpers)
     const used = await read($, skills)
+    const recent = await read($, fresh)
+    const steps = await read($, plan)
     const time = await read($, now)
     const isUnfolded = await read($, isOpen)
 
-    if (e.props.hasSurvey || (rows.length === 0 && used.length === 0)) return next(e)
+    if (e.props.hasSurvey || (rows.length === 0 && used.length === 0 && !steps)) return next(e)
 
     const { Box, Button, Text } = $.ui.resolve(e)
     const isTerminal = e.surface === 'terminal'
     const height = isTerminal ? 1 : 0.3
     // The grounds the engine's own Progress uses; both follow light and dark.
     const ground = isTerminal ? 'userMessageBackground' : 'promptBorder'
-    const elapsed = (h: Helper) => Math.max(0, time - h.startedAt) / MINUTE
-    // With no estimate it ranks last, behind one that is overdue.
-    const left = (h: Helper) =>
-      h.expected ? Math.max(0, h.expected.hi - elapsed(h)) : -1
-    const longest = [...rows].sort((a, b) => left(b) - left(a))[0]
+    // One slot: what is running comes first, then what has finished.
+    const isPlanShown =
+      steps !== null &&
+      !rows.some(isLive) &&
+      (rows.length === 0 || (steps.isWorking && !isPlanDone(steps)))
+    const main = isPlanShown
+      ? planLine(steps)
+      : rows.length > 0
+        ? batchLine(rows, time)
+        : undefined
+    // Six rows at most, so what runs or went wrong comes before what is done.
+    const rank = (h: Helper) => (isLive(h) ? 0 : h.outcome === 'done' ? 2 : 1)
+    const sorted = [...rows].sort((a, b) => rank(a) - rank(b))
+    // A running helper is not hidden under a parent that has ended.
+    const parentOf = (h: Helper) =>
+      rows.find(p => p.id === h.parentId && (isLive(p) || !isLive(h)))
     // Each helper is followed by the ones it started.
     const under = (parentId: string | undefined, depth: number): [Helper, number][] =>
-      rows
-        .filter(h =>
-          parentId === undefined
-            ? !rows.some(p => p.id === h.parentId)
-            : h.parentId === parentId,
-        )
+      sorted
+        .filter(h => parentOf(h)?.id === parentId)
         .flatMap(h => [[h, depth], ...under(h.id, depth + 1)])
     const ordered = under(undefined, 0)
-    const isSkillsOpen = isUnfolded && used.length > 1
-    const isHelpersOpen = isUnfolded && rows.length > 1
+    const hasSkillList = used.length > recent.length || used.length > 1
+    const isSkillsOpen = isUnfolded && hasSkillList
+    const hasHelperList = rows.length > 1 || (isPlanShown && rows.length > 0)
+    const isHelpersOpen = isUnfolded && hasHelperList
+    // With none used since the last message, the line says they are old.
+    const skillCount = `${used.length} ${recent.length === 0 ? 'earlier ' : ''}${used.length === 1 ? 'skill' : 'skills'}`
     const toggle = () => update($, isOpen, was => !was)
 
     // `Progress` puts its label on a line of its own, so the bar is two Boxes.
-    const line = (row: Helper, depth: number, isAligned: boolean) => {
-      const { percent, isOver, text } = progress(elapsed(row), row.expected)
-
+    const line = ({ name, percent, isOver, text }: Line, depth = 0, isAligned = false) => {
       return (
         <Box gap={1} alignItems="center">
           <Text wrap="truncate-end">
             {'↳ '.repeat(depth)}
-            {clip(row.name, 28)}
+            {name}
           </Text>
           {percent !== undefined && (
             <Box
@@ -295,9 +400,11 @@ export const register: Register = (on, options) => {
               />
             </Box>
           )}
-          <Box flexShrink={0} {...(isAligned && { width: TIME_WIDTH })}>
-            <Text dimColor>{text}</Text>
-          </Box>
+          {text !== '' && (
+            <Box flexShrink={0} {...(isAligned && { width: TIME_WIDTH })}>
+              <Text dimColor>{text}</Text>
+            </Box>
+          )}
         </Box>
       )
     }
@@ -311,30 +418,32 @@ export const register: Register = (on, options) => {
           justifyContent="space-between"
         >
           <Box gap={1} alignItems="center">
-            {used[0] !== undefined && <Text dimColor>{clip(used[0], 36)}</Text>}
-            {used.length > 1 && (
+            {recent[0] !== undefined && <Text dimColor>{clip(recent[0], 36)}</Text>}
+            {hasSkillList && (
               <Button
                 key="skills"
                 plain
                 dimColor
-                label={isSkillsOpen ? 'Hide ▴' : `+${used.length - 1} ▾`}
+                label={isSkillsOpen ? 'Hide ▴' : `${skillCount} ▾`}
                 onPress={toggle}
               />
             )}
           </Box>
-          {longest && (
+          {main && (
             <Box gap={1} alignItems="center">
-              {isHelpersOpen ? (
-                <Text>{rows.length} helpers</Text>
-              ) : (
-                line(longest, 0, false)
-              )}
-              {rows.length > 1 && (
+              {line(main)}
+              {hasHelperList && (
                 <Button
                   key="helpers"
                   plain
                   dimColor
-                  label={isHelpersOpen ? 'Hide ▴' : `+${rows.length - 1} ▾`}
+                  label={
+                    isHelpersOpen
+                      ? 'Hide ▴'
+                      : isPlanShown
+                        ? `${rows.length} ${rows.length === 1 ? 'helper' : 'helpers'} ▾`
+                        : 'Details ▾'
+                  }
                   onPress={toggle}
                 />
               )}
@@ -349,11 +458,18 @@ export const register: Register = (on, options) => {
             justifyContent="space-between"
           >
             <Box flexDirection="column">
-              {isSkillsOpen && used.slice(1).map(name => <Text dimColor>{name}</Text>)}
+              {isSkillsOpen &&
+                used
+                  .filter(name => name !== recent[0])
+                  .map(name => (
+                    <Text dimColor>
+                      {recent.length > 0 && !recent.includes(name) ? `${name} · earlier` : name}
+                    </Text>
+                  ))}
             </Box>
             {isHelpersOpen && (
               <Box flexDirection="column" alignItems="flex-end">
-                {ordered.slice(0, MAX_ROWS).map(([row, depth]) => line(row, depth, true))}
+                {ordered.slice(0, MAX_ROWS).map(([row, depth]) => line(helperLine(row, time), depth, true))}
                 {ordered.length > MAX_ROWS && (
                   <Text dimColor>and {ordered.length - MAX_ROWS} more</Text>
                 )}

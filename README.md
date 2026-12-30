@@ -3,14 +3,20 @@
 A Claude Code mod that adds one line above the prompt.
 
 ```
-dataviz +1 ▾              Card layout ▓▓▓░░░░░░░░░ ~8 min left +1 ▾
+dataviz  3 skills ▾              1 of 3 done ▓▓▓▓▓░░░░░░░ ~8 min left  Details ▾
 ```
 
-Left: the latest skill used in this session. Right: the running helper (subagent) with the most time left, as a progress bar. The bar moves every 30 seconds without a model call.
+Left: the latest skill used since your last message. With none, it says `3 earlier skills ▾`. Right: one progress bar, for the first of these that applies:
 
-- With more than one skill or helper, `+2 ▾` unfolds the rest: all the skills, or a bar for each helper (the first six). Either one opens and closes both lists.
+1. Running helpers (subagents), all in one bar. One that has finished counts as full.
+2. Claude's own steps, while it works through a task list: `Step 2 of 5`. Desktop app only.
+3. What has finished: `✓ All 3 helpers done` with a full bar, or `2 of 3 done` and `1 failed`.
+
+- Finished helpers and steps stay until you write again or new ones start. A message sent while Claude is working clears nothing.
+- `3 skills ▾` and `Details ▾` unfold the rest: all the skills, and a bar for each helper (the first six). Either one opens and closes both lists.
 - "Used" is not "in use": the app says when a skill loads, not when it is done.
-- The bar fills towards the high end of the estimate and stops at 95% until the helper finishes. With no estimate there is no bar, only the time so far.
+- The bar moves every 30 seconds, or every 5 for a helper expected to take under 5 minutes, without a model call.
+- A helper's bar fills towards the high end of the estimate and stops at 95% until it finishes. With no estimate there is no bar, only the time so far.
 - Claude is asked to end each helper's description with a guess, such as `[10-20m]`. The tag is removed from the row.
 - Guesses are corrected by how long similar helpers really took, once three have finished. With no guess, the row uses past runs alone.
 - Past its estimate the bar changes color and the row says "longer than expected". A resumed helper starts a new clock with no estimate.

@@ -22,6 +22,7 @@ const engine = (on: any, history: unknown[] = [], whileSpawning?: () => Promise<
   const agents: Agent[] = []
   const clock = mock.clock(on)
   const seen: string[] = []
+  const count = { lists: 0 }
   // The store, by hand so a test can read what the mod kept.
   const store = { history, version: 1 }
   on('store.get', () => ({ value: store.history, version: store.version }))
@@ -32,13 +33,14 @@ const engine = (on: any, history: unknown[] = [], whileSpawning?: () => Promise<
     return { value: { isSet: true, version: store.version } }
   })
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
-  on('agent.list', () => ({
-    value: agents.map(a => ({
+  on('agent.list', () => {
+    count.lists += 1
+    return { value: agents.map(a => ({
       ...a, type: 'general-purpose', kind: 'local_agent', model: 'sonnet',
       taskStatus: a.status === 'waiting' ? 'running' : a.status, label: a.description,
       cwd: '/', tokenCount: 0, tokenSamples: [],
-    })),
-  }))
+    })) }
+  })
   on('agent.spawn', async (_: any, e: any) => {
     if (e.prompt === 'refuse') return { deny: 'no' }
     seen.push(e.description)
@@ -51,7 +53,7 @@ const engine = (on: any, history: unknown[] = [], whileSpawning?: () => Promise<
   })
   on('turn.complete', (_: any, e: any) => ({ text: e.answer ?? '' }))
 
-  return { agents, clock, seen, store }
+  return { agents, clock, count, seen, store }
 }
 
 const spawn = ($: any, description: string, more: object = {}) =>
@@ -72,13 +74,15 @@ const mount = ($: any, surface = 'desktop') => $.ui.mount({ ...BAND, surface })
 /** One string per helper, unfolded when there are several: name, percent, time. */
 const lines = async ($: any, surface = 'desktop'): Promise<string[]> => {
   const ui = await mount($, surface)
-  const isFolded = await ui.find({ type: 'Button', key: 'helpers', text: /^\+/ })
+  const isFolded = await ui.find({ type: 'Button', key: 'helpers', text: /▾$/ })
   if (isFolded) await ui.press({ key: 'helpers' })
   const found = []
   for (const box of await ui.findAll({ type: 'Box' })) {
     const [name, ...rest] = box.children
     if (box.props.gap !== 1 || name?.type !== 'Text' || !rest.length) continue
     if (rest.at(-1).type !== 'Box') continue
+    // Unfolded, the line for the whole batch is not one of the rows.
+    if (isFolded && rest.at(-1).props.width === undefined) continue
     const bar = rest.length === 2 ? `${rest[0].children[0].props.width} ` : ''
     found.push(`${name.children.join('')} · ${bar}${rest.at(-1).children[0].children.join('')}`)
   }
@@ -136,19 +140,19 @@ test('guesses are corrected by how past guesses turned out', async ($, on) => {
   expect(await lines($)).toEqual(['Card layout · 0% ~20 min left'])
 })
 
-test('a finish clears its row and stores the raw guess, no names or text', async ($, on) => {
+test('a finish fills its bar and stores the raw guess, no names or text', async ($, on) => {
   const { agents, clock, store } = engine(on)
   await start($)
   await spawn($, 'Card layout [10-20m]')
   await clock.advance(9 * MIN)
   await end($, agents, 'a1')
-  expect(await lines($)).toEqual([])
+  expect(await lines($)).toEqual(['✓ Card layout done · 100% 9 min'])
   const kept = store.history
   expect(kept).toEqual([{ type: 'general-purpose', model: 'sonnet', guess: { lo: 10, hi: 20 }, minutes: 9 }])
   expect(JSON.stringify(kept)).not.toMatch(/SECRET|Card/)
 })
 
-test('stopped, failed and refused helpers clear and are not stored', async ($, on) => {
+test('stopped, failed and refused helpers are named as such and not stored', async ($, on) => {
   const { agents, clock, store } = engine(on)
   await start($)
   await spawn($, 'Stopped [5m]')
@@ -158,10 +162,14 @@ test('stopped, failed and refused helpers clear and are not stored', async ($, o
   expect(await lines($)).toHaveLength(3)
   await end($, agents, 'a1', 'killed', 'aborted')
   await end($, agents, 'a2', 'failed', 'error')
-  // Killed with no end event: the next refresh drops it.
+  // Killed with no end event: the next refresh sees it.
   agents[2]!.status = 'killed'
   await clock.advance(MIN)
-  expect(await lines($)).toEqual([])
+  expect(await lines($)).toEqual([
+    'Stopped · 0% stopped · under 1 min',
+    'Failed · 0% failed · under 1 min',
+    'Silent · 10% stopped · under 1 min',
+  ])
   expect(store.history).toEqual([])
 })
 
@@ -206,7 +214,7 @@ test('several at once, a nested one under its parent', async ($, on) => {
   // The parent ends first: the child stays, now at the top level.
   await end($, agents, 'a1')
   expect(await lines($)).toEqual([
-    'Two · 3% ~60 min left', 'Child · 25% ~6 min left',
+    'Two · 3% ~60 min left', 'Child · 25% ~6 min left', 'One · 100% done · 2 min',
   ])
 })
 
@@ -324,7 +332,7 @@ test('skills: newest first, each once, unfolded and folded by a press on every s
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile']) {
     const ui = await mount($, surface)
     expect(await shown(ui)).toEqual(['tdd'])
-    expect((await ui.find({ type: 'Button', key: 'skills' })).text).toBe('+2 ▾')
+    expect((await ui.find({ type: 'Button', key: 'skills' })).text).toBe('3 skills ▾')
     await ui.press({ key: 'skills' })
     expect(await shown(ui)).toEqual(['tdd', 'run', 'research'])
     await ui.press({ key: 'skills' })
@@ -333,7 +341,7 @@ test('skills: newest first, each once, unfolded and folded by a press on every s
   }
 })
 
-test('folded, the helper with the most time left has the bar; either toggle opens and closes both', async ($, on) => {
+test('folded, one bar for the whole batch; either toggle opens and closes both', async ($, on) => {
   const { agents } = engine(on)
   await useSkills($, on, 'tdd', 'run')
   await start($)
@@ -341,33 +349,164 @@ test('folded, the helper with the most time left has the bar; either toggle open
   await spawn($, 'Short [5-10m]')
   await spawn($, 'Long [20-40m]')
   const ui = await mount($)
-  expect(await shown(ui)).toEqual(['run', 'Long', '~40 min left'])
+  const folded = ['run', '0 of 3 done', '~40 min left']
+  expect(await shown(ui)).toEqual(folded)
   for (const [first, second] of [['skills', 'helpers'], ['helpers', 'skills']] as const) {
     await ui.press({ key: first })
     expect(await shown(ui)).toEqual([
-      'run', '3 helpers', 'tdd', 'Bare', 'just started', 'Short', '~10 min left', 'Long', '~40 min left',
+      ...folded, 'tdd', 'Bare', 'just started', 'Short', '~10 min left', 'Long', '~40 min left',
     ])
     await ui.press({ key: second })
-    expect(await shown(ui)).toEqual(['run', 'Long', '~40 min left'])
+    expect(await shown(ui)).toEqual(folded)
   }
-  // Down to one helper: the skills stay open.
-  await ui.press({ key: 'helpers' })
   await end($, agents, 'a1')
-  await end($, agents, 'a2')
-  expect(await shown(ui)).toEqual(['run', 'Long', '~40 min left', 'tdd'])
+  expect(await shown(ui)).toEqual(['run', '1 of 3 done', '~40 min left'])
   await ui.unmount()
 })
 
-test('with nothing left to unfold, the next helpers start folded', async ($, on) => {
-  const { agents } = engine(on)
-  await start($)
-  await spawn($, 'Short [5-10m]')
-  await spawn($, 'Long [20-40m]')
+/** The folded line's right side: name, percent, note. */
+const slot = async ($: any): Promise<string | undefined> => {
   const ui = await mount($)
-  await ui.press({ key: 'helpers' })
+  let found: string | undefined
+  for (const box of await ui.findAll({ type: 'Box' })) {
+    const [name, bar, note] = box.children
+    if (found || box.props.gap !== 1 || name?.type !== 'Text' || bar?.type !== 'Box') continue
+    if (!bar.children[0]?.props?.width) continue
+    found = [name.children.join(''), bar.children[0].props.width, note?.children?.[0]?.children?.join('')]
+      .filter(Boolean).join(' | ')
+  }
+  await ui.unmount()
+  return found
+}
+
+const type = ($: any, kind = 'composer', more: object = {}) =>
+  $.prompt.submit({ text: 'hi', wait: false, origin: { kind }, ...more })
+
+test('the bar of a batch only moves forward, and is full when all are done', async ($, on) => {
+  const { agents, clock } = engine(on)
+  await start($)
+  await spawn($, 'One [10m]')
+  await spawn($, 'Two [20m]')
+  await clock.advance(5 * MIN)
+  expect(await slot($)).toBe('0 of 2 done | 37% | ~15 min left')
+  await end($, agents, 'a2')
+  expect(await slot($)).toBe('1 of 2 done | 75% | ~5 min left')
+  await clock.advance(3 * MIN)
   await end($, agents, 'a1')
-  await spawn($, 'New [1-2m]')
-  expect(await shown(ui)).toEqual(['Long', '~40 min left'])
+  expect(await slot($)).toBe('✓ Both helpers done | 100% | 8 min')
+})
+
+test('a batch with one that failed is not full and says so', async ($, on) => {
+  const { agents, clock } = engine(on)
+  await start($)
+  for (const name of ['One', 'Two', 'Three']) await spawn($, `${name} [10m]`)
+  await clock.advance(5 * MIN)
+  await end($, agents, 'a1')
+  await end($, agents, 'a2', 'failed', 'error')
+  expect(await slot($)).toBe('1 of 3 done · 1 failed | 66% | ~5 min left')
+  await end($, agents, 'a3')
+  expect(await slot($)).toBe('2 of 3 done | 83% | 1 failed')
+})
+
+test('a finished batch stays until the person writes, or new helpers start', async ($, on) => {
+  const { agents } = engine(on)
+  on('prompt.submit', (_: any, e: any) => ({ text: e.text }))
+  await start($)
+  const finish = async () => {
+    // Under 5 minutes, so these instant runs do not correct later guesses.
+    await spawn($, 'Job [4m]')
+    await end($, agents, agents.at(-1)!.id)
+  }
+  const done = '✓ Job done | 100% | under 1 min'
+  for (const kind of ['composer', 'bridge', 'sdk', 'unclassified']) {
+    await finish()
+    for (const other of ['peer', 'task-notification', 'scheduled-trigger']) await type($, other)
+    await type($, kind, { turnId: 't1' })
+    expect(await slot($)).toBe(done)
+    await type($, kind)
+    expect(await slot($)).toBeUndefined()
+  }
+  await finish()
+  await spawn($, 'Next [5m]')
+  expect(await slot($)).toBe('Next | 0% | ~5 min left')
+  // A message while one runs clears nothing.
+  await type($)
+  expect(await slot($)).toBe('Next | 0% | ~5 min left')
+})
+
+test('short helpers move every 5 seconds, long ones every 30, finished ones never', async ($, on) => {
+  const { agents, clock, count } = engine(on)
+  await start($)
+  const during = async (ms: number) => { count.lists = 0; await clock.advance(ms); return count.lists }
+  await spawn($, 'Short [1-2m]')
+  expect(await during(MIN)).toBe(12)
+  await end($, agents, 'a1')
+  expect(await during(MIN)).toBe(0)
+  await spawn($, 'Long [20m]')
+  expect(await during(MIN)).toBe(2)
+})
+
+const PLAN = 'mcp__ccd_turn__update_plan'
+const items = (...names: string[]) =>
+  names.map((content, i) => ({ content, status: i === 0 ? 'in_progress' : 'pending' }))
+const finishTurn = ($: any, reason = 'answer') =>
+  $.turn.complete({ reason, answer: '', turnId: 'x', durationMs: 1, isAborted: reason === 'aborted' })
+
+test("Claude's own steps have the bar when no helper runs", async ($, on) => {
+  const { agents } = engine(on)
+  let isError = false
+  on('tool.call', { tool: PLAN }, () => ({ result: 'ok', ...(isError && { isError }) }))
+  on('turn.start', (_: any, e: any) => ({ turnId: e.turnId }))
+  on('prompt.submit', (_: any, e: any) => ({ text: e.text }))
+  const call = (input: object) => $.tool.call({ tool: PLAN, ...input } as any)
+  await start($)
+  await call({ advance: true })
+  expect(await slot($)).toBeUndefined()
+  await call({ items: items('Read', 'Build', 'Test', 'Review') })
+  expect(await slot($)).toBe('Step 1 of 4 | 0% | Read')
+  await call({ advance: true })
+  expect(await slot($)).toBe('Step 2 of 4 | 25% | Build')
+  await call({ done: [2, 3], start: 4 })
+  expect(await slot($)).toBe('Step 4 of 4 | 75% | Review')
+  isError = true
+  await call({ items: items('Refused') })
+  isError = false
+  expect(await slot($)).toBe('Step 4 of 4 | 75% | Review')
+  // A running helper goes first, then the steps again, then the answer.
+  await spawn($, 'Job [5m]')
+  expect(await slot($)).toBe('Job | 0% | ~5 min left')
+  await end($, agents, 'a1')
+  expect(await slot($)).toBe('Step 4 of 4 | 75% | Review')
+  await finishTurn($)
+  expect(await slot($)).toBe('✓ Job done | 100% | under 1 min')
+  await type($)
+  expect(await slot($)).toBeUndefined()
+  await call({ items: items('Read', 'Build') })
+  await finishTurn($, 'aborted')
+  expect(await slot($)).toBe('0 of 2 steps done | 0% | stopped')
+  // A hand-back wakes Claude, and it goes on.
+  await $.turn.start({ text: '', turnId: 'y' })
+  await call({ advance: true })
+  await finishTurn($)
+  expect(await slot($)).toBe('✓ All 2 steps done | 100%')
+})
+
+test('skills from before the last message are told apart', async ($, on) => {
+  engine(on)
+  on('prompt.submit', (_: any, e: any) => ({ text: e.text }))
+  await useSkills($, on, 'tdd', 'run')
+  await start($)
+  await type($)
+  const ui = await mount($)
+  const label = async () => (await ui.find({ type: 'Button', key: 'skills' })).text
+  expect(await shown(ui)).toEqual([])
+  expect(await label()).toBe('2 earlier skills ▾')
+  await ui.press({ key: 'skills' })
+  expect(await shown(ui)).toEqual(['run', 'tdd'])
+  await $.skill.prompt({ skill: 'research', text: 'as is' })
+  expect(await shown(ui)).toEqual(['research', 'run · earlier', 'tdd · earlier'])
+  await ui.press({ key: 'skills' })
+  expect(await label()).toBe('3 skills ▾')
   await ui.unmount()
 })
 

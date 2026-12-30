@@ -1,7 +1,7 @@
 {
   "name": "pillbox",
-  "version": "0.1.4",
-  "description": "One line above the prompt: the skills used in this session, and a progress bar for the running helpers (subagents).",
+  "version": "0.2.0",
+  "description": "One line above the prompt: the skills used in this session, and a progress bar for the helpers (subagents) or Claude's own steps.",
   "author": { "name": "Vlad S" },
   "license": "MIT",
   "types": "./types/index.d.ts",
