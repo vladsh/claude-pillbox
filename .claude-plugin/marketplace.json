@@ -1,0 +1,11 @@
+{
+  "name": "claude-pillbox",
+  "owner": { "name": "Vlad S" },
+  "plugins": [
+    {
+      "name": "pillbox",
+      "source": "./",
+      "description": "One line above the prompt: the skills used in this session, and a progress bar for the running helpers."
+    }
+  ]
+}

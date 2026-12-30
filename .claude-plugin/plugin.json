@@ -1,0 +1,16 @@
+{
+  "name": "pillbox",
+  "version": "0.1.0",
+  "description": "One line above the prompt: the skills used in this session, and a progress bar for the running helpers (subagents).",
+  "author": { "name": "Vlad S" },
+  "license": "MIT",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "checkIn": {
+      "type": "boolean",
+      "title": "Check in on long helpers",
+      "description": "For helpers running over 30 minutes, ask a small model at most every 15 minutes to revise the estimate. Uses tokens.",
+      "default": false
+    }
+  }
+}
